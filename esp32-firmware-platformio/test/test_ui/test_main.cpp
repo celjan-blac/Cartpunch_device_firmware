@@ -151,6 +151,27 @@ static void test_red_edit_budget_adds_item() {
   TEST_ASSERT_TRUE(sent("tname.txt=Coffee"));
 }
 
+// Never stuck: a scan while an item is blocked shows the red page again, and
+// leaving the red page any other way drops the blocked item.
+static void test_blocked_item_never_stuck() {
+  cmd("BUDGET:50");
+  scan("111");             // 30
+  scan("333");             // +50 -> blocked
+  TEST_ASSERT_EQUAL(PendingKind::AddNew, pending.kind);
+  page = Page::Manual;     // the screen moved away by itself (HMI-only buttons)
+  cmd("SEARCH_NAME:corn"); // search while blocked
+  TEST_ASSERT_TRUE(sent("page redwarn"));
+  TEST_ASSERT_TRUE(sent("xadd.val=5000"));
+  TEST_ASSERT_EQUAL(3000, cart.totalC());
+  scan("222");             // scan while blocked
+  TEST_ASSERT_TRUE(sent("page redwarn"));
+  cmd("VIEW_CART");        // left the red page another way
+  TEST_ASSERT_EQUAL(PendingKind::None, pending.kind);
+  TEST_ASSERT_EQUAL(3000, cart.totalC());  // blocked item NOT added
+  scan("222");             // 20 -> 50 = exactly the budget -> allowed
+  TEST_ASSERT_EQUAL(5000, cart.totalC());
+}
+
 static void test_red_cancel_and_go_to_cart() {
   cmd("BUDGET:50");
   scan("333");  // 50 = 100% -> allowed (yellow shown)
@@ -173,9 +194,9 @@ static void test_budget_with_decimals_and_too_low() {
   TEST_ASSERT_TRUE(sent("g_bud=150"));
   scan("333");
   cmd("CLOSE_WARN");
-  cmd("BUDGET:10");  // lower than the cart total -> rejected
+  cmd("BUDGET:10");  // lower than the cart total (P50) -> rejected
   TEST_ASSERT_EQUAL(15050, cart.budgetC());
-  TEST_ASSERT_TRUE(sent("tinput.txt="));
+  TEST_ASSERT_TRUE(sent("tinput.txt=50"));  // the minimum that works is suggested
 }
 
 static void test_cart_page_two_rows_and_paging() {
@@ -227,9 +248,14 @@ static void test_remaining_on_item_pages() {
   cmd("BUDGET:100");
   scan("111");                                // P30 -> P70 left
   TEST_ASSERT_TRUE(sent("page scandetect"));
-  TEST_ASSERT_TRUE(sent("tremain.txt=Remaining: P70.00"));
+  TEST_ASSERT_TRUE(sent("tremain.txt=70.00"));
   cmd("QTY_ADD");                             // 2 x P30 -> P40 left
-  TEST_ASSERT_TRUE(sent("tremain.txt=Remaining: P40.00"));
+  TEST_ASSERT_TRUE(sent("tremain.txt=40.00"));
+  cmd("CONFIRM_EXIT");
+  cmd("RESET_SESSION");
+  cmd("BUDGET:0");                            // "skip" = no budget
+  scan("111");
+  TEST_ASSERT_TRUE(sent("tremain.txt="));     // empty, no "No budget" text
 }
 
 static void test_receipt_qr() {
@@ -313,7 +339,7 @@ static void test_finish_reminder_and_reset() {
   TEST_ASSERT_TRUE(sent("tname0.txt=Corn"));
   TEST_ASSERT_TRUE(sent("tprice0.txt=30.00"));
   TEST_ASSERT_TRUE(sent("xsub0.val=3000"));
-  TEST_ASSERT_TRUE(sent("tremain.txt=Remaining: P70.00"));
+  TEST_ASSERT_TRUE(sent("tremain.txt=70.00"));
   std::string id = sessionId;
   cmd("CONFIRM_EXIT");
   TEST_ASSERT_EQUAL(sdBefore + 1, sdBackups);  // finished session copied to the SD card
@@ -347,12 +373,46 @@ static void test_manual_search_goes_to_scandetect3() {
 }
 
 static void test_skip_starts_session_scan_before_ignored() {
-  scan("111");  // no session yet -> ignored
+  scan("111");  // no session yet -> not added, start choices shown
   TEST_ASSERT_EQUAL(0, cart.lineCount());
+  TEST_ASSERT_TRUE(sent("page getstart"));
   cmd("BUDGET:0");
   TEST_ASSERT_TRUE(sessionActive);
   scan("999");
   TEST_ASSERT_TRUE(sent("tmsg.txt=Item not found"));
+}
+
+// Every button answers with a page, even in odd situations.
+static void test_never_stuck_buttons() {
+  // shopping buttons with no session -> start choices
+  cmd("VIEW_CART");
+  TEST_ASSERT_TRUE(sent("page getstart"));
+  cmd("SEARCH_NAME:corn");
+  TEST_ASSERT_TRUE(sent("page getstart"));
+  cmd("HOME");
+  TEST_ASSERT_TRUE(sent("page getstart"));
+  scan("Y[Y");         // wire noise with no session -> no page change
+  TEST_ASSERT_FALSE(sent("page getstart"));
+  // during a session
+  cmd("BUDGET:100");
+  scan("111");
+  cmd("EDIT_ITEM:1");  // empty second row -> cart shown again
+  TEST_ASSERT_TRUE(sent("page viewcart"));
+  currentLine = -1;    // the item on screen is gone (e.g. after a restart)
+  cmd("QTY_ADD");
+  TEST_ASSERT_TRUE(sent("page viewcart"));
+  cmd("HOME");         // always back to the scanning page
+  TEST_ASSERT_TRUE(sent("page waiting"));
+  TEST_ASSERT_EQUAL(1, cart.lineCount());  // nothing lost
+}
+
+// The page on screen gets the battery % and ONLINE/OFFLINE live.
+static void test_status_pushed_to_current_page() {
+  nx.clear();
+  uiLoop();  // first loop: values are new -> pushed (fake battery = 80%)
+  TEST_ASSERT_TRUE(sent("bat_pct=80"));
+  TEST_ASSERT_TRUE(sent("tbat.txt=\"80%\""));
+  TEST_ASSERT_TRUE(sent("jbat.val=80"));
 }
 
 static void test_restart_restores_session() {
@@ -398,6 +458,7 @@ int main() {
   RUN_TEST(test_budget_flow_and_85_warning);
   RUN_TEST(test_red_edit_budget_adds_item);
   RUN_TEST(test_red_cancel_and_go_to_cart);
+  RUN_TEST(test_blocked_item_never_stuck);
   RUN_TEST(test_budget_with_decimals_and_too_low);
   RUN_TEST(test_cart_page_two_rows_and_paging);
   RUN_TEST(test_empty_cart);
@@ -406,6 +467,8 @@ int main() {
   RUN_TEST(test_finish_reminder_and_reset);
   RUN_TEST(test_manual_search_goes_to_scandetect3);
   RUN_TEST(test_skip_starts_session_scan_before_ignored);
+  RUN_TEST(test_never_stuck_buttons);
+  RUN_TEST(test_status_pushed_to_current_page);
   RUN_TEST(test_restart_restores_session);
   RUN_TEST(test_inactivity_saves_then_resets);
   RUN_TEST(test_budget_back_button);

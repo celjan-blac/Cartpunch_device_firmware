@@ -87,4 +87,5 @@
 #define FB_PATH_PRODUCTS "products"
 #define FB_PATH_PRODUCTS_VERSION "productsMeta/version"
 #define FB_PATH_DEVICES "devices"
+#define FB_PATH_CARTS "carts"          // website "Smart Carts" page reads carts/<id>/status
 #define FB_PATH_SESSIONS "sessions"

@@ -207,6 +207,31 @@ static bool dbOk(int code, const char* what) {
   return false;
 }
 
+// ------------------------------------------------------ website cart status --
+// The admin website's "Smart Carts" page reads carts/<id>/status and its rules
+// accept ONLY these fields (anything else is rejected):
+//   battery 0-100, batteryVoltage (V), wifiRssi (dBm), scanner "ok"/"error",
+//   display "ok"/"error", lastSeen (server time), uptimeSec, firmware, ip
+static void sendCartStatus(const DeviceStatus& d) {
+  JsonDocument doc;
+  if (d.batteryPct >= 0) {  // left out when the battery is not measured
+    doc["battery"] = d.batteryPct;
+    doc["batteryVoltage"] = (float)((d.batteryMv + 5) / 10) / 100.0f;  // 8031 mV -> 8.03
+  }
+  int rssi = WiFi.RSSI();
+  doc["wifiRssi"] = rssi < -150 ? -150 : (rssi > 0 ? 0 : rssi);
+  doc["scanner"] = strcmp(d.scanner, "Suspected Issue") == 0 ? "error" : "ok";
+  doc["display"] = strcmp(d.display, "Ready") == 0 ? "ok" : "error";
+  doc["lastSeen"][".sv"] = "timestamp";
+  doc["uptimeSec"] = millis() / 1000;
+  doc["firmware"] = FIRMWARE_VERSION;
+  doc["ip"] = WiFi.localIP().toString();
+  String body;
+  serializeJson(doc, body);
+  int code = httpsRequest("PUT", dbUrl(String(FB_PATH_CARTS) + "/" + DEVICE_ID + "/status"), body, nullptr);
+  dbOk(code, "cart status");
+}
+
 // ------------------------------------------------------------- heartbeat -----
 static void sendHeartbeat() {
   DeviceStatus d = deviceStatusGet();
@@ -243,6 +268,7 @@ static void sendHeartbeat() {
   serializeJson(doc, body);
   int code = httpsRequest("PATCH", dbUrl(String(FB_PATH_DEVICES) + "/" + DEVICE_ID), body, nullptr);
   dbOk(code, "heartbeat");
+  sendCartStatus(d);
 }
 
 // -------------------------------------------------------------- sessions -----
